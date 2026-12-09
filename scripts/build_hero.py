@@ -8,15 +8,20 @@ GitHub shows README SVGs as sandboxed images: no scripts, no external resources.
 state vector is animated with SMIL, driven by tables of samples computed here, and the
 cat's tail, blink and ear use CSS keyframes. All colours live in the <style> palette.
 
-Usage:  python3 scripts/build_hero.py
+Usage:  python3 scripts/build_hero.py               writes assets/bloch-cat.svg for the README: a wide
+                                                    banner that follows the reader's light or dark setting
+        python3 scripts/build_hero.py --site PATH   writes the same animation for arcelabs.com: always
+                                                    dark, with the equation stacked under the sphere
+                                                    (PATH is public/bloch-cat.svg in ArceLabs-Landing)
 Tests:  python3 -m unittest discover -s scripts
 """
 import math
+import sys
 from pathlib import Path
 
 OUT = Path(__file__).resolve().parent.parent / "assets" / "bloch-cat.svg"
 
-WIDTH, HEIGHT = 720, 270
+WIDTH, HEIGHT = 720, 270            # the wide layout
 CX, CY, R = 300, 135, 95           # sphere centre and radius, px
 ELEVATION = math.radians(18)        # camera tilt above the equator
 AZIMUTH = math.radians(-25)         # turn about z, so the x axis points down-left
@@ -30,6 +35,14 @@ EYE_Y = -22                         # eye height in the cat's own units
 EYE_RX, EYE_RY, PUPIL_RX, PUPIL_RY = 7, 7.5, 2.8, 5.2
 BAR_X, BAR_Y, BAR_WIDTH, BAR_HEIGHT = 452, 153, 240, 12
 STATIC_STATE = (math.pi / 2, math.radians(100))  # shown when motion is reduced: 50/50
+READOUT_TOP = 64                    # top of the equation and bottom of the caption under the
+READOUT_BOTTOM = BAR_Y + 50         # bar, in the wide layout
+
+# Canvas size per layout, and how far the readout (equation and bar) moves from its place in
+# the wide layout. "wide" is the README banner: cat, sphere and readout side by side.
+# "stacked" centres the readout under the sphere, for the hero column on arcelabs.com.
+SIZES = {"wide": (WIDTH, HEIGHT), "stacked": (420, 440)}
+READOUT_OFFSET = {"wide": (0, 0), "stacked": ((420 - BAR_WIDTH) // 2 - BAR_X, 222)}
 
 
 def trajectory(samples=SAMPLES):
@@ -92,9 +105,25 @@ def animate(attribute, values, kind=None):
         tag, attribute, kind_attribute, DURATION, ";".join(values))
 
 
+PALETTE = {
+    "blue": "#2563EB", "red": "#DC2626", "ink": "#6E7781",
+    "fur": "#F97316", "fur-dark": "#C2410C", "cream": "#FFEDD5", "pink": "#FDA4AF", "pupil": "#1F2937",
+}
+DARK = {"blue": "#3B82F6", "red": "#EF4444", "ink": "#8B949E"}   # replaces those on a dark page
+
+
+def palette_css(scheme):
+    """The colour variables: "auto" follows the reader's setting, "dark" is always dark."""
+    def root(colours):
+        return ":root{%s}" % ";".join("--%s:%s" % item for item in colours.items())
+    if scheme == "auto":
+        return "%s\n@media (prefers-color-scheme:dark){%s}\n" % (root(PALETTE), root(DARK))
+    if scheme == "dark":
+        return root({**PALETTE, **DARK}) + "\n"
+    raise ValueError("unknown scheme %r: use 'auto' or 'dark'" % scheme)
+
+
 STYLE = """\
-:root{--blue:#2563EB;--red:#DC2626;--ink:#6E7781;--fur:#F97316;--fur-dark:#C2410C;--cream:#FFEDD5;--pink:#FDA4AF;--pupil:#1F2937}
-@media (prefers-color-scheme:dark){:root{--blue:#3B82F6;--red:#EF4444;--ink:#8B949E}}
 text{font:700 20px ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace}
 .ket{font-size:17px}.small{font-size:12px}
 .f-blue{fill:var(--blue)}.f-red{fill:var(--red)}.f-ink{fill:var(--ink)}.f-fur{fill:var(--fur)}.f-dark{fill:var(--fur-dark)}
@@ -174,14 +203,15 @@ def state_vector(xs, ys, depths, offsets):
     ])
 
 
-def readout(thetas):
-    """The equation and the P(works) / P(fails) bar on the right."""
+def readout(thetas, offset):
+    """The equation and the P(works) / P(fails) bar, moved by `offset` from the wide layout."""
     bar = '<rect x="%d" y="%d" width="%s" height="%d" rx="%d" class="f-blue">%s</rect>'
     radius = BAR_HEIGHT // 2
     return "\n".join([
-        '<text x="%d" y="84" class="f-ink">|code⟩ =</text>' % BAR_X,
-        '<text x="%d" y="112"><tspan class="f-ink">α</tspan><tspan class="f-blue">|works⟩</tspan>'
-        '<tspan class="f-ink"> + β</tspan><tspan class="f-red">|fails⟩</tspan></text>' % BAR_X,
+        '<g transform="translate(%d %d)">' % offset,
+        '<text x="%d" y="%d" class="f-ink">|code⟩ =</text>' % (BAR_X, READOUT_TOP + 20),
+        '<text x="%d" y="%d"><tspan class="f-ink">α</tspan><tspan class="f-blue">|works⟩</tspan>'
+        '<tspan class="f-ink"> + β</tspan><tspan class="f-red">|fails⟩</tspan></text>' % (BAR_X, READOUT_TOP + 48),
         '<text x="%d" y="%d" class="small f-blue">P(works)</text>' % (BAR_X, BAR_Y - 7),
         '<text x="%d" y="%d" class="small f-red" text-anchor="end">P(fails)</text>' % (BAR_X + BAR_WIDTH, BAR_Y - 7),
         '<rect x="%d" y="%d" width="%d" height="%d" rx="%d" class="f-red"/>'
@@ -194,6 +224,7 @@ def readout(thetas):
         bar % (BAR_X, BAR_Y, num(BAR_WIDTH * p_works(STATIC_STATE[0])), BAR_HEIGHT, radius, ""),
         "</g>",
         '<text x="%d" y="%d" class="small f-ink">// works and fails simultaneously</text>' % (BAR_X, BAR_Y + 44),
+        "</g>",
     ])
 
 
@@ -238,7 +269,10 @@ def cat(xs, ys):
     ])
 
 
-def build_svg():
+def build_svg(scheme="auto", layout="wide"):
+    if layout not in SIZES:
+        raise ValueError("unknown layout %r: use one of %s" % (layout, ", ".join(SIZES)))
+    width, height = SIZES[layout]
     states = trajectory()
     thetas = [theta for theta, _ in states]
     projected = [project(theta, phi) for theta, phi in states]
@@ -255,14 +289,15 @@ def build_svg():
 
     return "\n".join([
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d" '
-        'role="img" aria-labelledby="hero-title hero-desc">' % (WIDTH, HEIGHT, WIDTH, HEIGHT),
-        "<!-- Generated by scripts/build_hero.py. Edit that script, not this file. -->",
+        'role="img" aria-labelledby="hero-title hero-desc">' % (width, height, width, height),
+        "<!-- Generated by scripts/build_hero.py in the KevinArce/KevinArce repository. "
+        "Edit that script, not this file. -->",
         '<title id="hero-title">An orange cat watches a qubit on a Bloch sphere</title>',
         '<desc id="hero-desc">A state vector spirals between |0⟩, labelled works, and |1⟩, labelled '
         "fails, while the cat follows it with its eyes. The caption reads: |code⟩ = α|works⟩ + "
         "β|fails⟩, works and fails simultaneously.</desc>",
         "<style>",
-        STYLE + "</style>",
+        palette_css(scheme) + STYLE + "</style>",
         "<defs>",
         '<linearGradient id="state" gradientUnits="userSpaceOnUse" x1="0" y1="%d" x2="0" y2="%d">'
         '<stop offset="0" class="stop-blue"/><stop offset="1" class="stop-red"/></linearGradient>'
@@ -274,16 +309,23 @@ def build_svg():
         cat(xs, ys),
         sphere(),
         state_vector(xs, ys, depths, offsets),
-        readout(thetas),
+        readout(thetas, READOUT_OFFSET[layout]),
         "</svg>",
         "",
     ])
 
 
-def main():
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(build_svg(), encoding="utf-8")
-    print("wrote %s (%d bytes)" % (OUT, OUT.stat().st_size))
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else argv
+    if not args:
+        out, svg = OUT, build_svg()
+    elif len(args) == 2 and args[0] == "--site":
+        out, svg = Path(args[1]), build_svg(scheme="dark", layout="stacked")
+    else:
+        raise SystemExit(__doc__)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(svg, encoding="utf-8")
+    print("wrote %s (%d bytes)" % (out, out.stat().st_size))
 
 
 if __name__ == "__main__":

@@ -1,7 +1,10 @@
 """Tests for scripts/build_hero.py. Run: python3 -m unittest discover -s scripts"""
+import contextlib
+import io
 import math
 import re
 import sys
+import tempfile
 import unittest
 import xml.etree.ElementTree as ET  # parses only the generator's own output
 from pathlib import Path
@@ -128,6 +131,82 @@ class SvgTest(unittest.TestCase):
         """Every colour lives in the <style> palette, so a re-theme is one edit."""
         body = self.svg.split("</style>", 1)[1]
         self.assertEqual(re.findall(r"#[0-9A-Fa-f]{6}\b", body), [])
+
+
+class SchemeTest(unittest.TestCase):
+    def test_default_scheme_follows_the_readers_setting(self):
+        """GitHub shows the README on a light or a dark page, by the reader's setting."""
+        self.assertIn("@media (prefers-color-scheme:dark)", hero.build_svg())
+
+    def test_dark_scheme_is_fixed_to_the_dark_palette(self):
+        """arcelabs.com is dark for every visitor, whatever their system setting."""
+        svg = hero.build_svg(scheme="dark")
+        self.assertNotIn("prefers-color-scheme", svg)
+        for name, colour in hero.DARK.items():
+            self.assertIn("--%s:%s" % (name, colour), svg)
+        ET.fromstring(svg)
+
+    def test_schemes_differ_only_in_the_palette(self):
+        default, dark = hero.build_svg(), hero.build_svg(scheme="dark")
+        self.assertEqual(default.split("</style>", 1)[1], dark.split("</style>", 1)[1])
+
+    def test_unknown_scheme_is_rejected(self):
+        with self.assertRaises(ValueError):
+            hero.build_svg(scheme="sepia")
+
+
+class LayoutTest(unittest.TestCase):
+    def test_default_layout_is_the_wide_readme_banner(self):
+        root = ET.fromstring(hero.build_svg())
+        self.assertEqual(root.get("viewBox"), "0 0 %d %d" % hero.SIZES["wide"])
+
+    def test_stacked_layout_has_its_own_canvas(self):
+        root = ET.fromstring(hero.build_svg(layout="stacked"))
+        width, height = hero.SIZES["stacked"]
+        self.assertEqual(root.get("viewBox"), "0 0 %d %d" % (width, height))
+        self.assertEqual((root.get("width"), root.get("height")), (str(width), str(height)))
+
+    def test_readout_fits_on_the_canvas_in_every_layout(self):
+        for layout, (width, height) in hero.SIZES.items():
+            dx, dy = hero.READOUT_OFFSET[layout]
+            self.assertGreaterEqual(hero.BAR_X + dx, 0, layout)
+            self.assertLessEqual(hero.BAR_X + hero.BAR_WIDTH + dx, width, layout)
+            self.assertLessEqual(hero.READOUT_BOTTOM + dy, height, layout)
+
+    def test_stacked_readout_sits_below_the_sphere_and_its_label(self):
+        _, dy = hero.READOUT_OFFSET["stacked"]
+        self.assertGreater(hero.READOUT_TOP + dy, hero.CY + hero.R + 26)
+
+    def test_stacked_readout_is_centred(self):
+        dx, _ = hero.READOUT_OFFSET["stacked"]
+        width, _ = hero.SIZES["stacked"]
+        left = hero.BAR_X + dx
+        self.assertAlmostEqual(left, width - (left + hero.BAR_WIDTH))
+
+    def test_layouts_share_the_same_drawing(self):
+        """Only the canvas and the readout's position change, never the animation."""
+        def animations(svg):
+            return re.findall(r'values="[^"]*"', svg)
+        self.assertEqual(animations(hero.build_svg()), animations(hero.build_svg(layout="stacked")))
+
+    def test_unknown_layout_is_rejected(self):
+        with self.assertRaises(ValueError):
+            hero.build_svg(layout="diagonal")
+
+
+class CommandLineTest(unittest.TestCase):
+    def test_site_option_writes_the_dark_stacked_variant_to_the_given_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "bloch-cat.svg"
+            with contextlib.redirect_stdout(io.StringIO()):
+                hero.main(["--site", str(target)])
+            self.assertEqual(
+                target.read_text(encoding="utf-8"), hero.build_svg(scheme="dark", layout="stacked"))
+
+    def test_unknown_arguments_exit_with_the_usage(self):
+        with self.assertRaises(SystemExit) as raised:
+            hero.main(["--sepia"])
+        self.assertIn("Usage", str(raised.exception))
 
 
 class CommittedAssetTest(unittest.TestCase):
